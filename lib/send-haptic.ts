@@ -150,6 +150,7 @@ export function readHapticBridge(root: unknown): HapticBridge | null {
   return native as HapticBridge;
 }
 
+// Install composer haptics and observe mutations only for pending sends or replies.
 export function injectSendHaptic(document: Document): () => void {
   let state = IDLE_SEND_HAPTIC;
   let armedButton: HTMLButtonElement | null = null;
@@ -205,6 +206,7 @@ export function injectSendHaptic(document: Document): () => void {
     syncResponse();
   };
 
+  // Move the send state forward and keep observing while a buzz is pending.
   const apply = (event: SendHapticEvent) => {
     const root = armedWindow;
     const wasRespondingAtPress = respondingAtPress;
@@ -217,9 +219,11 @@ export function injectSendHaptic(document: Document): () => void {
       respondingAtPress = false;
       outputBaseline = new Set();
     }
-    if (!next.pulse) return;
-    postSendHaptic(readHapticBridge(view));
-    watchResponse(root, wasRespondingAtPress, baseline);
+    if (next.pulse) {
+      postSendHaptic(readHapticBridge(view));
+      watchResponse(root, wasRespondingAtPress, baseline);
+    }
+    syncObservation();
   };
 
   const arm = (button: HTMLButtonElement) => {
@@ -386,10 +390,18 @@ export function injectSendHaptic(document: Document): () => void {
   };
 
   let observer: MutationObserver | null = null;
-  if (document.body && typeof MutationObserver !== "undefined") {
+  // Listen from the initiating event until the last pending response finishes.
+  const syncObservation = () => {
+    if (!state.armed && responseWatch.size === 0) {
+      observer?.disconnect();
+      observer = null;
+      return;
+    }
+    if (observer || !document.body || typeof MutationObserver === "undefined") return;
     observer = new MutationObserver(() => {
       syncBusy();
       syncResponse();
+      syncObservation();
     });
     observer.observe(document.body, {
       attributes: true,
@@ -398,7 +410,7 @@ export function injectSendHaptic(document: Document): () => void {
       childList: true,
       subtree: true,
     });
-  }
+  };
 
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("pointermove", onPointerMove, true);
