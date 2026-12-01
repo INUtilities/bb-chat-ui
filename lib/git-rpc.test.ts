@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readGitWorkspaceStatus, readGitFiles } from "./git-rpc.ts";
+import { gitStatusCacheContract, readCachedGitCheckout, readGitWorkspaceStatus, readGitFiles } from "./git-rpc.ts";
 
 const workspace = {
   branch:{currentBranch:"feature/chat",defaultBranch:"main"},
@@ -14,6 +14,15 @@ function fixture(response:unknown) {
   const sdk={plugins:{callRpc:async(args:any)=>{calls.push(args);return args.outputSchema.parse(response);}}};
   return {sdk,signal,calls};
 }
+
+test("a passive Git observer preserves native rows and only reads a named checkout",()=>{
+  const native = {outcome:"available",workspace};
+  assert.deepEqual(gitStatusCacheContract.status.output.parse({env:native}),{env:native});
+  assert.deepEqual(readCachedGitCheckout(native),{branch:workspace.branch,checkout:workspace.checkout});
+  assert.equal(readCachedGitCheckout(undefined),null);
+  assert.equal(readCachedGitCheckout({...native,workspace:{...workspace,checkout:{kind:"detached",headSha:"head"}}}),null);
+  assert.equal(readCachedGitCheckout({...native,workspace:{...workspace,checkout:{kind:"branch",headSha:null}}}),null);
+});
 
 test("Git workspace RPC preserves explicit remote comparisons and HEAD identity without changing the environment base",async()=>{
   const f=fixture({outcome:"available",workspace});

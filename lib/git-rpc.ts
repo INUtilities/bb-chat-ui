@@ -8,6 +8,30 @@ const unavailable = [
   z.object({outcome:z.literal("not_applicable"),reason:z.literal("non_git_environment")}),
   z.object({outcome:z.literal("unavailable"),failure:z.object({code:z.string()})}),
 ] as const;
+const checkoutRow = z.object({
+  outcome:z.literal("available"),
+  workspace:z.object({
+    branch:z.object({currentBranch:z.string().min(1),defaultBranch:z.string()}),
+    checkout:z.object({kind:z.literal("branch"),headSha:z.string().min(1)}),
+  }),
+});
+export type GitCheckoutHint = z.infer<typeof checkoutRow>["workspace"];
+
+// Keep the full native row intact when the disabled observer creates the shared store first.
+export const gitStatusCacheContract = {
+  status:{
+    input:z.object({keys:z.array(z.string().min(1)).min(1).max(200)}).strict(),
+    output:z.record(z.string(),z.unknown()),
+    // Match the invalidation tag used by the native keyed status contract.
+    keyTags:(key:string) => [`status:${key}`],
+  },
+};
+
+// Use only named branch identity from a cached row.
+export function readCachedGitCheckout(row:unknown):GitCheckoutHint | null {
+  return checkoutRow.safeParse(row).data?.workspace ?? null;
+}
+
 const workspaceStatus = z.discriminatedUnion("outcome",[
   z.object({outcome:z.literal("available"),workspace:z.object({
     branch:z.object({currentBranch:z.string().nullable(),defaultBranch:z.string()}),
