@@ -16,7 +16,8 @@ function deferred<T>() {
 type DiffSnapshot = NonNullable<Awaited<ReturnType<typeof readWorkspaceDiff>>>;
 type PrResponse = Awaited<ReturnType<Parameters<typeof readWorkspaceDiff>[0]['pullRequest']>>;
 type StatusResponse = Awaited<ReturnType<Parameters<typeof readWorkspaceDiff>[0]["status"]>>;
-function fixture(initialStatus?:() => Promise<StatusResponse>, initialEnvironmentId='env_main') {
+// Run a thread refresh against controlled Git responses and a passive cache.
+function fixture(initialStatus?:() => Promise<StatusResponse>, initialEnvironmentId='env_main', cache?:Parameters<typeof startWorkspaceDiffRefresh>[3]) {
   let environmentId:string | null = initialEnvironmentId;
   let count = 3;
   let reads = 0;
@@ -49,7 +50,7 @@ function fixture(initialStatus?:() => Promise<StatusResponse>, initialEnvironmen
     }},
     subscribe:(args:{ event:string; callback:(event:{ id:string; changes:string[] }) => void }) => { handlers.set(args.event,args.callback); return () => { handlers.delete(args.event); }; },
   };
-  const running = startWorkspaceDiffRefresh(sdk, 'thread', summary => output.push(summary));
+  const running = startWorkspaceDiffRefresh(sdk, 'thread', summary => output.push(summary),cache);
   return { ...running, output, get reads() { return reads; }, get prReads(){return prReads;}, get gitReads(){return statusReads+fileReads;}, sdk,
     setPr:(read:typeof loadPr)=>{loadPr=read;}, setFileLines:(next:number)=>{fileLines=next;},
     emit:(event:string,id:string,changes:string[]) => handlers.get(event)?.({ id, changes }),
@@ -58,6 +59,44 @@ function fixture(initialStatus?:() => Promise<StatusResponse>, initialEnvironmen
     labels:() => output.map(s => s ? s.presentation.label : '<empty>'),
   };
 }
+
+test('the initial refresh consults the resolved environment and leaves later reads current', async t => {
+  const observed:string[] = [];
+  const consulted:string[] = [];
+  const active = fixture(undefined,'env_main',{
+    observeEnvironment:environmentId=>observed.push(environmentId),
+    get:environmentId=>{
+      consulted.push(environmentId);
+      return environmentId==='env_main' ? {
+        branch:{currentBranch:'main',defaultBranch:'main'},checkout:{kind:'branch',headSha:'head'},
+      } : null;
+    },
+  });
+  await initialResult(t);
+  assert.deepEqual(observed,['env_main']);
+  assert.deepEqual(consulted,['env_main']);
+  assert.deepEqual(active.labels(),['↑3']);
+  assert.equal(active.gitReads,2);
+  await active.refresh(true);
+  assert.equal(active.gitReads,5);
+  assert.deepEqual(consulted,['env_main']);
+  active.stop();
+});
+
+test('a missing row for the resolved environment keeps the existing status and file reads', async t => {
+  const observed:string[] = [];
+  const empty = fixture(undefined,'env_feature',{
+    observeEnvironment:environmentId=>observed.push(environmentId),
+    get:environmentId=>{ assert.equal(environmentId,'env_feature'); return null; },
+  });
+  const baseline = fixture(undefined,'env_feature');
+  await initialResult(t);
+  assert.deepEqual(observed,['env_feature']);
+  assert.deepEqual(empty.output,baseline.output);
+  assert.equal(empty.gitReads,baseline.gitReads);
+  empty.stop();
+  baseline.stop();
+});
 
 test('Git RPC-only hosts publish a stable main Diff without refetching on message streaming', async t => {
   const f = fixture(); await initialResult(t);
