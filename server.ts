@@ -4,16 +4,13 @@ import { quoteRpcContract } from "./lib/quote-contract.ts";
 import { QUOTE_PROVIDER_ID, quoteStorageKey } from "./lib/quote-text.ts";
 import { composerInfoSettings } from "./lib/composer-info-settings.ts";
 
+// Register Chat UI settings and the read-only legacy quote provider.
 export default function plugin(bb: BbPluginApi) {
   bb.settings.define(composerInfoSettings);
   bb.rpc.register(quoteRpcContract, {
     async readQuote({ id }) {
       const text = await bb.storage.kv.get<string>(quoteStorageKey(id));
       return {text:typeof text === "string" ? text : null};
-    },
-    async saveQuote({ id, text }) {
-      await bb.storage.kv.set(quoteStorageKey(id), text);
-      return { saved: true as const };
     },
   });
 

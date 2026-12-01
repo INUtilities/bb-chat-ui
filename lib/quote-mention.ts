@@ -5,10 +5,8 @@ import { QUOTE_MARK_MASK, QUOTE_MESSAGE_MASK, QUOTE_CODE_MASK, REFERENCE_FILE_MA
 import { decorateLegacyQuote, LEGACY_QUOTE_REMOVE, pruneLegacyQuoteControls } from "./legacy-quote-controls.ts";
 import {
   isCodeQuoteIcon,
-  QUOTE_GESTURE_ATTR,
   QUOTE_WHOLE_ICON,
   isQuoteMentionResource,
-  quoteGestureFromControl,
 } from "./quote-text.ts";
 
 const MENTION_RESOURCE = "data-prompt-mention-resource";
@@ -119,16 +117,8 @@ export function injectQuoteMentions(doc: Document): () => void {
     childList: true, subtree: true, attributes: true,
     attributeFilter: [MENTION_RESOURCE, "contenteditable"],
   });
-  const onQuoteGesture = (event: Event) => {
-    const gesture = quoteGestureFromTarget(event.target);
-    if (!gesture) return;
-    doc.documentElement.setAttribute(QUOTE_GESTURE_ATTR, gesture);
-  };
   doc.addEventListener("keydown", onKeyDown, true);
   doc.addEventListener("beforeinput", onBeforeInput, true);
-  doc.addEventListener("pointerdown", onQuoteGesture, true);
-  doc.addEventListener("click", onQuoteGesture, true);
-  doc.addEventListener("pointerup", onQuoteGesture, true);
   for (const node of Array.from(doc.querySelectorAll(`[${MENTION_RESOURCE}], blockquote`))) if (node instanceof HTMLElement) {
     if (node.tagName === "BLOCKQUOTE") { decorateLegacyQuote(node); decorateQuotePreview(node); } else decorate(node);
   }
@@ -139,22 +129,7 @@ export function injectQuoteMentions(doc: Document): () => void {
     for (const node of icons.keys()) clearQuoteGlyph(node, icons);
     doc.removeEventListener("keydown", onKeyDown, true);
     doc.removeEventListener("beforeinput", onBeforeInput, true);
-    doc.removeEventListener("pointerdown", onQuoteGesture, true);
-    doc.removeEventListener("click", onQuoteGesture, true);
-    doc.removeEventListener("pointerup", onQuoteGesture, true);
   };
-}
-
-function quoteGestureFromTarget(target: EventTarget | null) {
-  if (!(target instanceof Node)) return null;
-  const element = target instanceof Element ? target : target.parentElement;
-  const control = element?.closest("button, [role='menuitem']");
-  if (!(control instanceof HTMLElement)) return null;
-  return quoteGestureFromControl({
-    role: control.getAttribute("role"),
-    ariaLabel: control.getAttribute("aria-label"),
-    text: control.textContent ?? "",
-  });
 }
 
 // 파일에는 아이콘만 표시하고 인용에만 잠금과 원문 팝업을 적용한다.
