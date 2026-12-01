@@ -38,6 +38,7 @@ function refreshTargets(event:ChildChangeEvent, scope:Scope):readonly Part[] {
   return ["children"];
 }
 
+// Load and refresh the information shown above the composer.
 export function startComposerInfoRefresh(
   sdk:Sdk, threadId:string, publish:(snapshot:ComposerInfoSnapshot)=>void, onError:(error:boolean)=>void,
   reads:Partial<ReturnType<typeof composerInfoReads>> = {},
@@ -46,6 +47,10 @@ export function startComposerInfoRefresh(
   const active=all.filter(enabled);
   const controller = new AbortController();
   const { signal } = controller;
+  const threads=sdk.threads;
+  const timelineOptions:Pick<Parameters<typeof threads.timeline>[0], "deferContent" | "summaryOnly"> =
+    "experimental_headState" in threads && typeof threads.experimental_headState==="function"
+      ? {deferContent:"true"} : {summaryOnly:"true"};
   let timer:ReturnType<typeof setTimeout>|undefined;
   let fetching = false;
   let revision = 0;
@@ -105,6 +110,7 @@ export function startComposerInfoRefresh(
     return {queue:results[0].status==="fulfilled" ? results[0].value : [],
       pullRequest:results[1].status==="fulfilled" ? results[1].value : null,readOnly,parentThreadId:thread.parentThreadId};
   };
+  // Read the pending sources together and publish a coherent snapshot.
   const run = async () => {
     if (signal.aborted || fetching || !pending.size) return;
     fetching=true;
@@ -113,7 +119,7 @@ export function startComposerInfoRefresh(
     const current=revision;
     try {
       const [timeline,children,context]=await Promise.all([
-        parts.has("timeline") ? sdk.threads.timeline({threadId,summaryOnly:"true",signal}) : snapshot?.timeline ?? null,
+        parts.has("timeline") ? threads.timeline({threadId,signal,...timelineOptions}) : snapshot?.timeline ?? null,
         parts.has("children") ? readChildren() : snapshot?.children ?? [],
         parts.has("context") ? readContext() : null,
       ]);

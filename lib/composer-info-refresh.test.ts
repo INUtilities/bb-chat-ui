@@ -2,6 +2,8 @@ import test, { beforeEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { startComposerInfoRefresh } from "./composer-info-refresh.ts";
 
+type TimelineRequest = Parameters<Parameters<typeof startComposerInfoRefresh>[0]["threads"]["timeline"]>[0];
+
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 beforeEach(t => t.mock.timers.enable({ apis:["setTimeout"] }));
 async function flush(t:TestContext) { t.mock.timers.tick(250); await tick(); }
@@ -11,9 +13,11 @@ function deferred<T>() {
   const promise = new Promise<T>((yes,no) => { resolve=yes; reject=no; });
   return { promise, resolve, reject };
 }
-function fixture(reads:Record<string,boolean> = {}, host:{pullRequest?:boolean} = {}) {
+// Provide a host SDK and capture the requests made by the refresh lifecycle.
+function fixture(reads:Record<string,boolean> = {}, host:{pullRequest?:boolean;headState?:unknown} = {}) {
   const calls:string[]=[];
   const executionCalls:string[]=[];
+  const timelineCalls:TimelineRequest[]=[];
   let loadExecution=async()=>({model:"gpt-6.1-sol",reasoningLevel:"high"});
   const handlers=new Map<string,(event:any)=>void>();
   const snapshots:any[]=[];
@@ -31,8 +35,10 @@ function fixture(reads:Record<string,boolean> = {}, host:{pullRequest?:boolean} 
     environment:{hostLifecycle:'ready',status:'ready'}, canRestoreEnvironment:true });
   const sdk={
     threads:{
+      ...("headState" in host ? {experimental_headState:host.headState} : {}),
       defaultExecutionOptions:async(args:{threadId:string})=>{executionCalls.push(args.threadId);return loadExecution();},
-      timeline:async()=>{calls.push('timeline');return loadTimeline();},
+      // Record the options that would be sent to the host.
+      timeline:async(args:TimelineRequest)=>{calls.push('timeline');timelineCalls.push(args);return loadTimeline();},
       get:async(args:{threadId:string})=>{calls.push(`get:${args.threadId}`);return args.threadId==='thread'?loadThread():loadParent(args.threadId);},
       list:async(args:{offset?:number;archived?:boolean})=>{calls.push(`children:${args.offset}`);assert.equal(args.archived,false);return loadChildren(args);},
       queuedMessages:{list:async()=>{calls.push('queue');return [{id:'queued'}];}},
@@ -41,7 +47,7 @@ function fixture(reads:Record<string,boolean> = {}, host:{pullRequest?:boolean} 
     subscribe:(args:{event:string;callback:(event:any)=>void})=>{handlers.set(args.event,args.callback);return()=>{handlers.delete(args.event);};},
   };
   const controller=startComposerInfoRefresh(sdk,'thread',snapshot=>snapshots.push(snapshot),error=>errors.push(error),reads);
-  return {...controller,calls,executionCalls,snapshots,errors,handlers,
+  return {...controller,calls,executionCalls,timelineCalls,snapshots,errors,handlers,
     setPr:(read:typeof loadPr)=>{loadPr=read;},
     setExecutionRead:(read:typeof loadExecution)=>{loadExecution=read;},
     emit:(id:string|undefined,changes:string[],eventTypes?:string[])=>handlers.get('thread:changed')?.({id,changes,...(eventTypes?{metadata:{eventTypes}}:{})}),
@@ -56,6 +62,29 @@ function child(id:string, archivedAt:number|null=null) {
   return {id,title:id,providerId:'codex',archivedAt,updatedAt:0,runtime:{displayStatus:'idle'},hasPendingInteraction:false};
 }
 async function ready() { const f=fixture(); await tick(); f.calls.length=0; return f; }
+
+// Check the initial read against hosts with and without the modern SDK capability.
+test('selects the timeline request options for the host SDK',async()=>{
+  const headState = () => assert.fail('Head state is only a capability check');
+  const cases = [
+    {host:{headState},options:{deferContent:"true"}},
+    {host:{},options:{summaryOnly:"true"}},
+    {host:{headState:true},options:{summaryOnly:"true"}},
+  ];
+  for (const {host,options} of cases) {
+    const f=fixture({},host);
+    try {
+      const [request]=f.timelineCalls;
+      assert.ok(request?.signal instanceof AbortSignal);
+      assert.deepEqual(f.timelineCalls,[{threadId:'thread',signal:request.signal,...options}]);
+      await tick();
+      assert.deepEqual(f.errors,[false]);
+      assert.equal(f.snapshots.at(-1).timeline.goal.objective,'목표');
+    } finally {
+      f.stop();
+    }
+  }
+});
 
 test('active thread reads PR metadata for the popover title without loading the queue',async()=>{
   const f=fixture();await tick();
