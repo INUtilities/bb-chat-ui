@@ -1,5 +1,5 @@
 import { CARD, createCardClose, cardSlot, cardStyle, infoCardCss } from './info-card.ts';
-import { isQuoteMentionResource, isCodeQuoteIcon, quoteMentionIcon } from './quote-text.ts';
+import { isQuoteMentionResource, isCodeQuoteIcon, isCodeQuoteText } from './quote-text.ts';
 import { acceptJumpPulse, postHaptic, readHapticBridge } from './send-haptic.ts';
 import { EASE, popoverRise } from './motion.ts';
 import { SHEET_GEOMETRY } from './phone-sheet.ts';
@@ -245,7 +245,7 @@ export function injectQuotePreview(doc: Document, options: QuotePreviewOptions =
    if (disposed || active !== state) return;
    if (!trigger.isConnected) { close(false, false); return; }
    text.textContent = content ?? '인용 원문을 찾지 못했습니다.';
-   if (isCodeQuoteIcon(data?.icon) || source.querySelector('pre,code') || isCodeQuoteIcon(quoteMentionIcon(content ?? ''))) text.setAttribute('data-code', '');
+   if (isCodeQuoteIcon(data?.icon) || source.querySelector('pre,code') || isCodeQuoteText(content ?? '')) text.setAttribute('data-code', '');
    place();
   } catch { if (active === state) text.textContent = '인용 원문을 불러오지 못했습니다.'; }
   finally { if (active === state) card.setAttribute('aria-busy', 'false'); }

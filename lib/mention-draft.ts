@@ -1,12 +1,4 @@
-interface Ranged {
-  from: number;
-  to: number;
-}
-
-interface Draft<T extends Ranged> {
-  text: string;
-  mentions: readonly T[];
-}
+import type { ComposerDraft } from "@get-bb/plugin-sdk";
 
 interface GapEdit {
   from: number;
@@ -14,7 +6,8 @@ interface GapEdit {
   text: string;
 }
 
-function replaceGaps<T extends Ranged>(draft: Draft<T>, edits: GapEdit[]): Draft<T> {
+// Replace inserted whitespace and shift the affected mention ranges.
+function replaceGaps(draft: ComposerDraft, edits: GapEdit[]): ComposerDraft {
   let text = draft.text;
   for (const edit of [...edits].sort((a, b) => b.from - a.from)) {
     text = text.slice(0, edit.from) + edit.text + text.slice(edit.to);
@@ -29,11 +22,8 @@ function replaceGaps<T extends Ranged>(draft: Draft<T>, edits: GapEdit[]): Draft
   };
 }
 
-// Limit normalization to newly inserted pills and their whitespace separators.
-export function inlineInsertedMentions<T extends Ranged>(
-  before: Draft<T>,
-  after: Draft<T>,
-): Draft<T> | null {
+// Align newly inserted ordinary mentions and preserve explicit quote blocks.
+export function inlineInsertedMentions(before: ComposerDraft, after: ComposerDraft): ComposerDraft | null {
   let from = 0;
   while (from < before.text.length && from < after.text.length &&
          before.text[from] === after.text[from]) from += 1;
@@ -44,6 +34,10 @@ export function inlineInsertedMentions<T extends Ranged>(
     to -= 1;
   }
   if (oldTo !== from) return null;
+  if (after.mentions.some(mention =>
+    mention.kind === "plugin" && mention.provider === "composer-quote-v1" &&
+    mention.from < to && mention.to > from
+  )) return null;
   const inserted = after.mentions
     .filter((mention) => mention.from >= from && mention.to <= to)
     .sort((a, b) => a.from - b.from);
@@ -59,16 +53,4 @@ export function inlineInsertedMentions<T extends Ranged>(
     cursor = mention.to;
   }
   return edits.length > 0 ? replaceGaps(after, edits) : null;
-}
-
-// Add-to-chat wraps a quote with one automatic line break on each side.
-export function inlineQuoteMention<T extends Ranged>(draft: Draft<T>, mention: T): Draft<T> {
-  const edits: GapEdit[] = [];
-  if (draft.text[mention.from - 1] === "\n") {
-    edits.push({ from: mention.from - 1, to: mention.from, text: mention.from === 1 ? "" : " " });
-  }
-  if (draft.text[mention.to] === "\n") {
-    edits.push({ from: mention.to, to: mention.to + 1, text: " " });
-  }
-  return edits.length > 0 ? replaceGaps(draft, edits) : draft;
 }
