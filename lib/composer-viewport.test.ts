@@ -30,19 +30,42 @@ test('footer mutations only measure the affected composer and batch reads before
     return {node,composer,footer};
   };
   const a=pane('a'),b=pane('b');
+  const peer=a.footer.cloneNode(true) as HTMLElement;
+  a.footer.parentElement!.append(peer);
+  let peerTop=135;
+  const peerComposer=peer.querySelector<HTMLElement>('[data-promptbox]')!;
+  // Model a peer moving in the same pane without changing its own footer.
+  peerComposer.getBoundingClientRect=()=>({top:peerTop} as DOMRect);
   const stop=injectComposerViewport(d);
+  const query=d.querySelectorAll.bind(d);
+  let documentScans=0;
+  // Count full composer discovery during a local update.
+  d.querySelectorAll=((selector:string)=>{
+    if(selector.includes('data-promptbox'))documentScans++;
+    return query(selector);
+  }) as typeof d.querySelectorAll;
   // Drain observer delivery and one frame without relying on wall-clock thresholds.
   const paint=async()=>{await Promise.resolve();await new Promise<void>(resolve=>dom.window.requestAnimationFrame(()=>resolve()));};
   try{
     assert.ok(events.findIndex(e=>e.endsWith(':write'))>events.findLastIndex(e=>e.endsWith(':read')),'all viewport geometry reads precede CSS writes');
     await paint();events.length=0;
+    const peerLimit=peerComposer.style.getPropertyValue('--bb-chat-ui-mention-max-height');
+    peerTop=190;
     a.footer.append(d.createElement('span'));await paint();
     assert.ok(events.includes('a:read'),'changed footer is measured');
+    assert.notEqual(peerComposer.style.getPropertyValue('--bb-chat-ui-mention-max-height'),peerLimit,'a same-pane peer follows the changed position');
     assert.equal(events.some(e=>e.startsWith('b:')),false,'an independent pane must not be measured');
+    assert.equal(documentScans,0,'a footer update discovers composers within that footer');
     events.length=0;dom.window.dispatchEvent(new dom.window.Event('resize'));await paint();
     assert.ok(events.includes('a:read')&&events.includes('b:read'),'window resize updates every pane');
+    const replacement=d.createElement('div');
+    replacement.setAttribute('data-scroll-footer','');
+    replacement.innerHTML='<div class="chat-prompt-box"><form data-promptbox><div data-promptbox-editor-scroll></div></form></div>';
+    a.footer.replaceWith(replacement);await paint();
+    assert.equal(a.composer.hasAttribute('data-bb-chat-ui-composer-viewport'),false,'the old footer releases its composer');
+    assert.ok(replacement.querySelector('[data-bb-chat-ui-composer-viewport]'),'the replacement footer discovers its composer');
     a.node.remove();await paint();
-    assert.equal(a.composer.hasAttribute('data-bb-chat-ui-composer-viewport'),false,'detached composers release bindings');
+    assert.equal(replacement.querySelector('[data-bb-chat-ui-composer-viewport]'),null,'detached composers release bindings');
     const nested=pane('new');await paint();
     assert.equal(nested.composer.hasAttribute('data-bb-chat-ui-composer-viewport'),true,'new nested composers are still discovered');
   }finally{stop();dom.window.close();}
