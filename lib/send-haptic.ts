@@ -178,7 +178,8 @@ export function injectSendHaptic(document: Document): () => void {
       const next = reduceResponseWatch(
         phase,
         agentResponseVisible(root),
-        hasNewAssistantOutput(assistantOutputIds(root), phase.baseline),
+        phase.phase === "wait-output" &&
+          hasNewAssistantOutput(assistantOutputIds(root), phase.baseline),
       );
       if (next.watch === null) responseWatch.delete(root);
       else responseWatch.set(root, { ...next.watch, baseline: phase.baseline });

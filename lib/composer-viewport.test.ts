@@ -130,6 +130,31 @@ test('editor budget follows split pane and visual viewport while reserving menti
   }
 });
 
+test('removing the editor releases the binding until a new editor is mounted',async()=>{
+  const dom=new JSDOM('<div data-scroll-footer><div class="chat-prompt-box"><form data-promptbox><div data-promptbox-editor-scroll></div></form></div></div>',{pretendToBeVisual:true});
+  const document=dom.window.document;
+  const composer=document.querySelector<HTMLElement>('form')!;
+  const editor=composer.firstElementChild!;
+  const mark='data-bb-chat-ui-composer-viewport';
+  const paint=async()=>{
+    await Promise.resolve();
+    await new Promise<void>(resolve=>dom.window.requestAnimationFrame(()=>resolve()));
+  };
+  const stop=injectComposerViewport(document);
+  try{
+    assert.ok(composer.hasAttribute(mark));
+    editor.remove();
+    await paint();
+    assert.equal(composer.hasAttribute(mark),false);
+    const wheel=new dom.window.WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:50});
+    composer.dispatchEvent(wheel);
+    assert.equal(wheel.defaultPrevented,false);
+    composer.append(editor.cloneNode());
+    await paint();
+    assert.ok(composer.hasAttribute(mark));
+  }finally{stop();dom.window.close();}
+});
+
 test('composer wheel scrolls editor, contains its edges and releases handlers on unload',()=>{
   const dom=new JSDOM('<div data-page-scroll-viewport><div data-scroll-footer><div class="chat-prompt-box"><form data-promptbox><div data-promptbox-editor-scroll style="overflow-y:auto"><div contenteditable="true">Draft</div></div><button>Send</button></form></div></div></div>',{pretendToBeVisual:true});
   const d=dom.window.document,editor=d.querySelector<HTMLElement>('[data-promptbox-editor-scroll]')!;

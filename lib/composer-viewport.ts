@@ -54,10 +54,8 @@ export function injectComposerViewport(document:Document):()=>void {
   // Reserve full refreshes for window and visual viewport changes.
   const onViewport=()=>schedule();
   // Watch the owning pane without remeasuring independent composers.
-  const bind=(composer:HTMLElement)=>{
-    const footer=composer.closest(FOOTER)!,pane=paneOf(composer);
+  const bind=(composer:HTMLElement,footer:Element,pane:Element|null,editor:HTMLElement)=>{
     const sizes=typeof view.ResizeObserver==='function'?new view.ResizeObserver(()=>schedule(footer)):null;
-    const editor=composer.querySelector<HTMLElement>(EDITOR)!;
     const scroller=(target:EventTarget|null,dx:number,dy:number)=>{
       for(let n=target instanceof view.Element?target:null;n&&composer.contains(n);n=n.parentElement){
         if(!(n instanceof view.HTMLElement))continue;
@@ -123,10 +121,15 @@ export function injectComposerViewport(document:Document):()=>void {
     const measure:HTMLElement[]=[];
     for(const composer of current){
       const editor=composer.querySelector<HTMLElement>(EDITOR);
-      if(!editor||composer.closest('[data-queued-message-inline-editor]'))continue;
-      const footer=composer.closest(FOOTER)!,pane=paneOf(composer),binding=bindings.get(composer);
+      const binding=bindings.get(composer);
+      if(!editor||composer.closest('[data-queued-message-inline-editor]')){
+        binding?.stop();
+        bindings.delete(composer);
+        continue;
+      }
+      const footer=composer.closest(FOOTER)!,pane=paneOf(composer);
       const fresh=!binding||binding.footer!==footer||binding.pane!==pane||binding.editor!==editor;
-      if(fresh){binding?.stop();bindings.set(composer,bind(composer));}
+      if(fresh){binding?.stop();bindings.set(composer,bind(composer,footer,pane,editor));}
       if(all||fresh||dirty.has(footer)||(pane&&dirtyPanes.has(pane)))measure.push(composer);
     }
     for(const composer of measure){

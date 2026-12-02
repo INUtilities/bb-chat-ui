@@ -32,7 +32,7 @@ export function WorkspaceDiffBridge() {
   const { scope } = useComposer();
   const threadId = scope.kind === "thread" ? scope.threadId : null;
   const source = useRef<HTMLSpanElement>(null);
-  const [environmentId, setEnvironmentId] = useState<string | null>(null);
+  const [observed, setObserved] = useState<{threadId:string; environmentId:string} | null>(null);
   const cache = useRef<CachedCheckout | null>(null);
 
   useLayoutEffect(() => {
@@ -46,7 +46,7 @@ export function WorkspaceDiffBridge() {
     const stop = watchWorkspaceDiff(sdk, threadId, summary => {
       publishDiffData(node, { threadId, summary, state: summary ? "ready" : "unavailable" });
     }, window, enabled, hasCheckoutCache ? {
-      observeEnvironment:setEnvironmentId,
+      observeEnvironment:id=>setObserved(id ? {threadId,environmentId:id} : null),
       // At refresh time only accept the cache row for the resolved environment.
       get:id => cache.current?.environmentId === id ? cache.current.hint : null,
     } : undefined);
@@ -60,7 +60,7 @@ export function WorkspaceDiffBridge() {
   return createElement(Fragment, null,
     createElement("span", { ref: source, hidden: true, [HEAD_DIFF_MARK]: "" },
       createElement(experimental_Icon, { name: "GitBranch", "aria-hidden": true })),
-    hasCheckoutCache && enabled && !isLoading && environmentId
-      ? createElement(CheckoutCacheObserver, { environmentId,cache })
+    hasCheckoutCache && enabled && !isLoading && observed?.threadId === threadId
+      ? createElement(CheckoutCacheObserver, { environmentId:observed.environmentId,cache })
       : null);
 }

@@ -61,7 +61,7 @@ function fixture(initialStatus?:() => Promise<StatusResponse>, initialEnvironmen
 }
 
 test('the initial refresh consults the resolved environment and leaves later reads current', async t => {
-  const observed:string[] = [];
+  const observed:(string | null)[] = [];
   const consulted:string[] = [];
   const active = fixture(undefined,'env_main',{
     observeEnvironment:environmentId=>observed.push(environmentId),
@@ -73,25 +73,26 @@ test('the initial refresh consults the resolved environment and leaves later rea
     },
   });
   await initialResult(t);
-  assert.deepEqual(observed,['env_main']);
+  assert.deepEqual(observed,['env_main',null]);
   assert.deepEqual(consulted,['env_main']);
   assert.deepEqual(active.labels(),['↑3']);
   assert.equal(active.gitReads,2);
   await active.refresh(true);
   assert.equal(active.gitReads,5);
   assert.deepEqual(consulted,['env_main']);
+  assert.deepEqual(observed,['env_main',null]);
   active.stop();
 });
 
 test('a missing row for the resolved environment keeps the existing status and file reads', async t => {
-  const observed:string[] = [];
+  const observed:(string | null)[] = [];
   const empty = fixture(undefined,'env_feature',{
     observeEnvironment:environmentId=>observed.push(environmentId),
     get:environmentId=>{ assert.equal(environmentId,'env_feature'); return null; },
   });
   const baseline = fixture(undefined,'env_feature');
   await initialResult(t);
-  assert.deepEqual(observed,['env_feature']);
+  assert.deepEqual(observed,['env_feature',null]);
   assert.deepEqual(empty.output,baseline.output);
   assert.equal(empty.gitReads,baseline.gitReads);
   empty.stop();

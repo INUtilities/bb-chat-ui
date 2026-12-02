@@ -6,7 +6,7 @@ import { readPullRequest, type PullRequestResult } from "./pull-request-rpc.ts";
 type Sdk = Pick<ReturnType<typeof useSdk>, "threads" | "environments" | "plugins" | "subscribe">;
 
 interface CheckoutCache {
-  observeEnvironment(environmentId:string):void;
+  observeEnvironment(environmentId:string | null):void;
   get(environmentId:string):GitCheckoutHint | null;
 }
 
@@ -48,20 +48,27 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
       published = true; publish(summary);
     };
     try {
+      let hint:GitCheckoutHint | null = null;
       if (contextDirty) {
         const thread = await sdk.threads.get({ threadId, signal });
         if (stale()) return;
         const id = thread.environmentId;
         if (!id) { environmentId = null; await update(null); return; }
-        cache?.observeEnvironment(id);
-        const environment = await sdk.environments.get({ environmentId:id, signal });
-        if (stale()) return;
-        environmentId = id;
-        mergeBaseBranch = environment.mergeBaseBranch || undefined;
-        contextDirty = false;
+        const checkoutCache = useCachedCheckout ? cache : undefined;
+        checkoutCache?.observeEnvironment(id);
+        try {
+          const environment = await sdk.environments.get({ environmentId:id, signal });
+          if (stale()) return;
+          environmentId = id;
+          mergeBaseBranch = environment.mergeBaseBranch || undefined;
+          contextDirty = false;
+          hint = checkoutCache?.get(id) ?? null;
+        } finally {
+          // Periodic and focus refreshes read current Git state directly.
+          if (!signal.aborted) checkoutCache?.observeEnvironment(null);
+        }
       }
       if (!environmentId) return;
-      const hint = useCachedCheckout ? cache?.get(environmentId) ?? null : null;
       const result = await readWorkspaceDiff({
         status:args => readGitWorkspaceStatus(sdk,args),
         diffFiles:args => readGitFiles(sdk,args),

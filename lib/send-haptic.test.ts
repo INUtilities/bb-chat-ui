@@ -540,6 +540,7 @@ test("send haptics observe page changes only while a send or response is pending
   const form = doc.querySelector('form')!;
   const button = doc.querySelector('button')!;
   const root = form.parentElement!;
+  const query = t.mock.method(root, 'querySelectorAll');
   form.addEventListener('submit', event => event.preventDefault());
   const messages: unknown[] = [];
   const stop = injectSendHaptic(doc);
@@ -559,6 +560,13 @@ test("send haptics observe page changes only while a send or response is pending
     await Promise.resolve();
     assert.deepEqual(messages, [{type:'haptic', kind:'selection'}]);
     assert.equal(disconnect.mock.callCount(), 0, 'response completion still needs the observer');
+
+    query.mock.resetCalls();
+    root.querySelector('[data-message-column]')!.textContent = 'Streaming answer';
+    await Promise.resolve();
+    assert.ok(query.mock.calls.length > 0, 'the response indicator is still observed');
+    assert.ok(query.mock.calls.every(call => call.arguments[0] === '.animate-shine'),
+      'the assistant output is no longer scanned after a new response was found');
 
     root.querySelector('.animate-shine')!.remove();
     await Promise.resolve();

@@ -7,7 +7,6 @@ interface Workspace extends DetailedWorkspace {
   mergeBase?: (NonNullable<DetailedWorkspace["mergeBase"]> & { aheadCount?:number }) | null;
 }
 interface Reader {
-  checkoutHint?(args:{ environmentId:string; signal:AbortSignal }):Promise<GitCheckoutHint | null>;
   status(args:{ environmentId:string; signal:AbortSignal; mergeBaseBranch?:string }):Promise<{ outcome:string; workspace?:Workspace; reason?:string; failure?:{ code:string } }>;
   diffFiles(args:{ environmentId:string; target:"uncommitted"; signal:AbortSignal }):Promise<
     { outcome:"available"; files:readonly { path:string; additions:number; deletions:number }[]; truncated:boolean }
