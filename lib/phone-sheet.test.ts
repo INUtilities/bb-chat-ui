@@ -25,13 +25,21 @@ test("shared card squircle keeps its approved face and supported radius", () => 
   assert.match(css, /@supports \(corner-shape: squircle\) \{ :is\(\[data-bb-chat-ui-card\]\) \{ border-radius:36px !important; \} \}/);
 });
 
+// Diff의 화면 밖 렌더링 규칙만 역변환해 다른 카드의 승인된 CSS를 그대로 검사한다.
+const diffRowVisibility = `/* Expanded Diff rows have one line of content. Keep them searchable while the
+   browser skips layout and paint outside the scrollport. */
+[data-bb-chat-ui-info-diff-file], [data-bb-chat-ui-info-diff-commit] { content-visibility:auto; contain-intrinsic-block-size:auto var(--bb-chat-ui-card-meta-line); }`;
+const legacyDiffRowVisibility = '[data-bb-chat-ui-info-diff-file][hidden], [data-bb-chat-ui-info-diff-commit][hidden] { display:none !important; }';
+
 // Latest 높이 수정 두 곳만 역변환해 기존 CSS 기준과 나머지 바이트를 계속 비교한다.
 const withoutLatestLayout = () => {
   const bar = '[data-bb-chat-ui-info-bar] { position:relative; display:flex; align-items:center; gap:8px; height:auto; max-height:32px;';
   const jump = '[data-bb-chat-ui-info-bar][data-bb-chat-ui-info-layout="dock"] > [data-bb-chat-ui-info-jump] { position:absolute; right:0; bottom:0;';
-  assert.equal(composerInfoCss.split(bar).length - 1, 1);
-  assert.equal(composerInfoCss.split(jump).length - 1, 1);
-  return composerInfoCss.replace(bar, bar.replace('height:auto; max-height:32px;', 'height:32px;'))
+  assert.equal(composerInfoCss.split(diffRowVisibility).length - 1, 1);
+  const css = composerInfoCss.replace(diffRowVisibility, legacyDiffRowVisibility);
+  assert.equal(css.split(bar).length - 1, 1);
+  assert.equal(css.split(jump).length - 1, 1);
+  return css.replace(bar, bar.replace('height:auto; max-height:32px;', 'height:32px;'))
     .replace(jump, jump.replace('bottom:0;', 'top:0;'));
 };
 
