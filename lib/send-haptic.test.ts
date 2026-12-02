@@ -446,21 +446,6 @@ test("plan and approval controls buzz once per activation without affecting past
 });
 
 test("removes the send listeners when the script stops", () => {
-  let observed = false;
-  let disconnected = false;
-  const originalObserver = globalThis.MutationObserver;
-  globalThis.MutationObserver = class {
-    observe() {
-      observed = true;
-    }
-    disconnect() {
-      disconnected = true;
-    }
-    takeRecords() {
-      return [];
-    }
-  } as unknown as typeof MutationObserver;
-
   const listeners = new Map<string, Array<(event: Event) => void>>();
   const document = {
     body: {},
@@ -484,15 +469,8 @@ test("removes the send listeners when the script stops", () => {
     },
   };
 
-  try {
-    const cleanup = injectSendHaptic(document as unknown as Document);
-    cleanup();
-  } finally {
-    globalThis.MutationObserver = originalObserver;
-  }
-
-  assert.equal(observed, true);
-  assert.equal(disconnected, true);
+  const cleanup = injectSendHaptic(document as unknown as Document);
+  cleanup();
   assert.deepEqual([...listeners.values()].flat(), []);
 });
 
@@ -548,6 +526,63 @@ test("send response scanning is skipped without haptic capability", t => {
       else assert.equal(scans,0,'incapable clients never inspect assistant output');
     }finally{stop();}
   }
+});
+
+test("send haptics observe page changes only while a send or response is pending", async t => {
+  const dom = new JSDOM(`<div data-thread-window><form data-promptbox>
+    <button type="submit" data-promptbox-submit-action>Send</button></form></div>`);
+  const globals = ['HTMLElement', 'HTMLButtonElement', 'HTMLFormElement', 'MutationObserver'] as const;
+  const previous = globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const key of globals) Object.defineProperty(globalThis, key, {configurable:true, value:dom.window[key]});
+  const observe = t.mock.method(dom.window.MutationObserver.prototype, 'observe');
+  const disconnect = t.mock.method(dom.window.MutationObserver.prototype, 'disconnect');
+  const doc = dom.window.document;
+  const form = doc.querySelector('form')!;
+  const button = doc.querySelector('button')!;
+  const root = form.parentElement!;
+  const query = t.mock.method(root, 'querySelectorAll');
+  form.addEventListener('submit', event => event.preventDefault());
+  const messages: unknown[] = [];
+  const stop = injectSendHaptic(doc);
+  try {
+    assert.equal(observe.mock.callCount(), 0, 'idle mutations need no observer');
+    form.requestSubmit(button);
+    assert.equal(observe.mock.callCount(), 0, 'clients without haptics never observe');
+
+    Object.assign(dom.window, {bb:{native:{capabilities:['haptic'], post(message: unknown) { messages.push(message); }}}});
+    form.requestSubmit(button);
+    assert.equal(observe.mock.callCount(), 1, 'a bridge added after startup still enables sends');
+    button.setAttribute('aria-busy', 'true');
+    await Promise.resolve();
+    button.removeAttribute('aria-busy');
+    root.insertAdjacentHTML('beforeend', `<div class="animate-shine">Working...</div>
+      <div data-timeline-row-id="new"><div data-message-column class="group/message">Answer</div></div>`);
+    await Promise.resolve();
+    assert.deepEqual(messages, [{type:'haptic', kind:'selection'}]);
+    assert.equal(disconnect.mock.callCount(), 0, 'response completion still needs the observer');
+
+    query.mock.resetCalls();
+    root.querySelector('[data-message-column]')!.textContent = 'Streaming answer';
+    await Promise.resolve();
+    assert.ok(query.mock.calls.length > 0, 'the response indicator is still observed');
+    assert.ok(query.mock.calls.every(call => call.arguments[0] === '.animate-shine'),
+      'the assistant output is no longer scanned after a new response was found');
+
+    root.querySelector('.animate-shine')!.remove();
+    await Promise.resolve();
+    assert.deepEqual(messages, [{type:'haptic', kind:'selection'}, {type:'haptic', kind:'success'}]);
+    assert.equal(disconnect.mock.callCount(), 1, 'the completed response releases the observer');
+    form.requestSubmit(button);
+    assert.equal(observe.mock.callCount(), 2, 'the next send starts a new watch');
+  } finally {
+    stop();
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+  assert.equal(disconnect.mock.callCount(), 2, 'unloading also releases an active observer');
 });
 
 test('queue editor attachment, voice and save pulse once without send tracking or changing native actions',async t=>{

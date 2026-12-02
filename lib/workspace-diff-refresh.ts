@@ -1,11 +1,17 @@
 import type { useSdk } from "@get-bb/plugin-sdk/app";
-import { readGitWorkspaceStatus, readGitFiles } from "./git-rpc.ts";
+import { readGitWorkspaceStatus, readGitFiles, type GitCheckoutHint } from "./git-rpc.ts";
 import { readWorkspaceDiff, type WorkspaceDiffSnapshot } from "./workspace-diff-data.ts";
 import { readPullRequest, type PullRequestResult } from "./pull-request-rpc.ts";
 
 type Sdk = Pick<ReturnType<typeof useSdk>, "threads" | "environments" | "plugins" | "subscribe">;
 
-export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(summary:WorkspaceDiffSnapshot | null) => void) {
+interface CheckoutCache {
+  observeEnvironment(environmentId:string | null):void;
+  get(environmentId:string):GitCheckoutHint | null;
+}
+
+// Keep the composer Diff current for one thread.
+export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(summary:WorkspaceDiffSnapshot | null) => void, cache?:CheckoutCache) {
   const controller = new AbortController();
   const { signal } = controller;
   let environmentId:string | null = null;
@@ -15,14 +21,18 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
   let fetching = false;
   let pending = false;
   let published = false;
+  let initial = true;
   let prDirty = true;
   let prCache:{ environmentId:string; expiresAt:number; value:PullRequestResult } | null = null;
   const startedAt = Date.now();
+  // Reuse an available identity on the initial read while preserving normal refreshes.
   const refresh = async (forcePr = false) => {
     if (signal.aborted) return;
     if (forcePr) { prDirty = true; revision++; }
     if (fetching) { pending = true; return; }
     fetching = true;
+    const useCachedCheckout = initial && !forcePr;
+    initial = false;
     const current = revision;
     const refreshAt = Date.now();
     const stale = () => signal.aborted || current !== revision;
@@ -38,16 +48,25 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
       published = true; publish(summary);
     };
     try {
+      let hint:GitCheckoutHint | null = null;
       if (contextDirty) {
         const thread = await sdk.threads.get({ threadId, signal });
         if (stale()) return;
         const id = thread.environmentId;
         if (!id) { environmentId = null; await update(null); return; }
-        const environment = await sdk.environments.get({ environmentId:id, signal });
-        if (stale()) return;
-        environmentId = id;
-        mergeBaseBranch = environment.mergeBaseBranch || undefined;
-        contextDirty = false;
+        const checkoutCache = useCachedCheckout ? cache : undefined;
+        checkoutCache?.observeEnvironment(id);
+        try {
+          const environment = await sdk.environments.get({ environmentId:id, signal });
+          if (stale()) return;
+          environmentId = id;
+          mergeBaseBranch = environment.mergeBaseBranch || undefined;
+          contextDirty = false;
+          hint = checkoutCache?.get(id) ?? null;
+        } finally {
+          // Periodic and focus refreshes read current Git state directly.
+          if (!signal.aborted) checkoutCache?.observeEnvironment(null);
+        }
       }
       if (!environmentId) return;
       const result = await readWorkspaceDiff({
@@ -69,7 +88,7 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
             throw error;
           }
         },
-      }, environmentId, mergeBaseBranch, signal);
+      }, environmentId, mergeBaseBranch, signal, hint);
       if (!stale()) {
         if (result) await update(result);
         else if (result === undefined || !published) await update(null);

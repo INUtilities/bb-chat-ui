@@ -2,6 +2,8 @@ import { addedMutationRoots } from './mutation-roots.ts';
 
 const MARK='data-bb-chat-ui-composer-viewport';
 const EDITOR='[data-promptbox-editor-scroll]';
+const FOOTER='[data-scroll-footer]';
+const COMPOSER=`${FOOTER} .chat-prompt-box [data-promptbox]`;
 const MAX='--bb-chat-ui-editor-max-height';
 const MENU='--bb-chat-ui-mention-max-height';
 
@@ -52,10 +54,8 @@ export function injectComposerViewport(document:Document):()=>void {
   // Reserve full refreshes for window and visual viewport changes.
   const onViewport=()=>schedule();
   // Watch the owning pane without remeasuring independent composers.
-  const bind=(composer:HTMLElement)=>{
-    const footer=composer.closest('[data-scroll-footer]')!,pane=paneOf(composer);
+  const bind=(composer:HTMLElement,footer:Element,pane:Element|null,editor:HTMLElement)=>{
     const sizes=typeof view.ResizeObserver==='function'?new view.ResizeObserver(()=>schedule(footer)):null;
-    const editor=composer.querySelector<HTMLElement>(EDITOR)!;
     const scroller=(target:EventTarget|null,dx:number,dy:number)=>{
       for(let n=target instanceof view.Element?target:null;n&&composer.contains(n);n=n.parentElement){
         if(!(n instanceof view.HTMLElement))continue;
@@ -104,15 +104,32 @@ export function injectComposerViewport(document:Document):()=>void {
     const all=refreshAll,dirty=new Set(dirtyFooters);refreshAll=false;dirtyFooters.clear();
     const updates:{composer:HTMLElement;editor:number;menu:number}[]=[];
     const dirtyPanes=new Set(Array.from(dirty,paneOf).filter(Boolean));
-    const current=new Set(Array.from(document.querySelectorAll<HTMLElement>('[data-scroll-footer] .chat-prompt-box [data-promptbox]')));
-    for(const [node,binding]of bindings)if(!current.has(node)||!node.isConnected){binding.stop();bindings.delete(node);}
+    const current=new Set<HTMLElement>();
+    if(all){
+      for(const composer of Array.from(document.querySelectorAll<HTMLElement>(COMPOSER)))current.add(composer);
+    }else{
+      for(const footer of dirty)if(footer.isConnected){
+        for(const composer of Array.from(footer.querySelectorAll<HTMLElement>(COMPOSER)))current.add(composer);
+      }
+    }
+    // A sibling footer can move a bound composer within the same pane.
+    for(const [node,binding]of bindings){
+      if(!node.isConnected||((all||dirty.has(binding.footer))&&!current.has(node))){
+        binding.stop();bindings.delete(node);
+      }else if(binding.pane&&dirtyPanes.has(binding.pane))current.add(node);
+    }
     const measure:HTMLElement[]=[];
     for(const composer of current){
       const editor=composer.querySelector<HTMLElement>(EDITOR);
-      if(!editor||composer.closest('[data-queued-message-inline-editor]'))continue;
-      const footer=composer.closest('[data-scroll-footer]')!,pane=paneOf(composer),binding=bindings.get(composer);
+      const binding=bindings.get(composer);
+      if(!editor||composer.closest('[data-queued-message-inline-editor]')){
+        binding?.stop();
+        bindings.delete(composer);
+        continue;
+      }
+      const footer=composer.closest(FOOTER)!,pane=paneOf(composer);
       const fresh=!binding||binding.footer!==footer||binding.pane!==pane||binding.editor!==editor;
-      if(fresh){binding?.stop();bindings.set(composer,bind(composer));}
+      if(fresh){binding?.stop();bindings.set(composer,bind(composer,footer,pane,editor));}
       if(all||fresh||dirty.has(footer)||(pane&&dirtyPanes.has(pane)))measure.push(composer);
     }
     for(const composer of measure){
@@ -130,18 +147,18 @@ export function injectComposerViewport(document:Document):()=>void {
   const mutations=new view.MutationObserver(records=>{
     let discover=false;
     for(const record of records){
-      const footer=record.target instanceof view.Element?record.target.closest('[data-scroll-footer]'):null;
+      const footer=record.target instanceof view.Element?record.target.closest(FOOTER):null;
       if(footer)schedule(footer);else discover=true;
     }
     if(discover){
       for(const root of addedMutationRoots(records)) for(const node of [root,...Array.from(root.querySelectorAll<HTMLElement>('[data-promptbox]'))]){
-        if(!(node instanceof view.HTMLElement)||!node.matches('[data-scroll-footer] .chat-prompt-box [data-promptbox]'))continue;
-        const binding=bindings.get(node),footer=node.closest('[data-scroll-footer]')!;
+        if(!(node instanceof view.HTMLElement)||!node.matches(COMPOSER))continue;
+        const binding=bindings.get(node),footer=node.closest(FOOTER)!;
         // Moving between panes also invalidates the remaining composers in the old pane.
         if(binding&&binding.pane!==paneOf(node))schedule();
         else schedule(footer);
       }
-      for(const [node,binding]of bindings)if(!node.isConnected||!node.matches('[data-scroll-footer] .chat-prompt-box [data-promptbox]')){binding.stop();bindings.delete(node);schedule();}
+      for(const [node,binding]of bindings)if(!node.isConnected||!node.matches(COMPOSER)){binding.stop();bindings.delete(node);schedule();}
     }
     for(const [node,binding] of bindings)if(!node.isConnected){binding.stop();bindings.delete(node);}
   });

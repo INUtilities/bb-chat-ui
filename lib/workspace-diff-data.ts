@@ -1,3 +1,4 @@
+import type { GitCheckoutHint } from "./git-rpc.ts";
 import { headDiffDetail, headDiffSummary, type DetailedWorkspace, type DiffCommit } from "./workspace-diff-pill.ts";
 
 interface Workspace extends DetailedWorkspace {
@@ -59,69 +60,91 @@ function comparison(result:{ workspace?:Workspace } | undefined, ref:string, wor
 }
 
 // Read a coherent HEAD-relative file snapshot and its remote commit comparisons.
-export async function readWorkspaceDiff(sdk:Reader, environmentId:string, baseBranch:string | undefined, signal:AbortSignal) {
+export async function readWorkspaceDiff(sdk:Reader, environmentId:string, baseBranch:string | undefined, signal:AbortSignal, checkoutHint:GitCheckoutHint | null = null) {
   const prQuery = Promise.allSettled([sdk.pullRequest({ environmentId, signal })]);
-  const [status, diff] = await Promise.allSettled([
-    sdk.status({ environmentId, signal }),
-    sdk.diffFiles({ environmentId, target:"uncommitted", signal }),
-  ]);
-  if (signal.aborted || status.status !== "fulfilled" || diff.status !== "fulfilled") return null;
-  // undefined confirms absence; null leaves a previous coherent snapshot intact.
-  if (nonGit(status.value)) return undefined;
-  const workspace = status.value.workspace;
-  if (!workspace || status.value.outcome !== "available") return null;
-  if (diff.value.outcome !== "available") return null;
-  const statusFiles = new Map(workspace.workingTree.files.map(file => [file.path, file]));
-  const snapshotWorkspace:Workspace = {
-    ...workspace,
-    workingTree:{
-      ...workspace.workingTree,
-      insertions:diff.value.files.reduce((total, file) => total + file.additions, 0),
-      deletions:diff.value.files.reduce((total, file) => total + file.deletions, 0),
-      files:diff.value.files.map(file => ({
-        path:file.path,
-        status:statusFiles.get(file.path)?.status ?? "?",
-        insertions:file.additions,
-        deletions:file.deletions,
-      })),
-      truncated:diff.value.truncated,
-    },
-  };
-  const [prResult] = await prQuery;
-  if (signal.aborted) return null;
-  const name = snapshotWorkspace.branch.currentBranch ? branchName(snapshotWorkspace.branch.currentBranch) : null;
-  const main = name === "main" || name === "master";
-  const pr = prResult.status === "fulfilled" && prResult.value.outcome === "available" ? prResult.value.pullRequest : null;
-  const activePr = pr && (pr.state === "open" || pr.state === "draft") && name === pr.headRefName;
-  const base = branchName(activePr ? pr.baseRefName : baseBranch || snapshotWorkspace.branch.defaultBranch);
-  const prRef = `refs/remotes/origin/${main ? name : base}`;
-  const pushRef = name ? `refs/remotes/origin/${name}` : null;
-  const refs = name ? [...new Set([prRef, pushRef!])] : [];
-  const results = await Promise.allSettled(refs.map(mergeBaseBranch => sdk.status({ environmentId, signal, mergeBaseBranch })));
-  if (signal.aborted) return null;
-  if (results.some(result => result.status === "fulfilled" && nonGit(result.value))) return undefined;
-  // Do not publish a partial refresh as a branch-only/zero state. A missing
-  // remote ref in an otherwise successful status remains genuinely unknown.
-  if (results.some(result => result.status !== "fulfilled"
-    || result.value.outcome !== "available" || !result.value.workspace
-    || result.value.workspace.branch.currentBranch !== snapshotWorkspace.branch.currentBranch
-    || !!snapshotWorkspace.checkout?.headSha && result.value.workspace.checkout?.headSha !== snapshotWorkspace.checkout.headSha)) return null;
-  const compare = (ref:string | null):Comparison => {
-    if (!ref) return { ref:null, count:null, commits:[], remoteBaseMissing:false };
-    const result = results[refs.indexOf(ref)];
-    return comparison(result?.status === "fulfilled" ? result.value : undefined, ref, snapshotWorkspace);
-  };
-  const candidates = compare(name ? prRef : null);
-  const unpushed = compare(pushRef);
-  const selected = main ? unpushed : candidates;
-  return {
-    ...headDiffSummary(snapshotWorkspace),
-    presentation:diffPresentation(snapshotWorkspace, { main, count:selected.count }),
-    detail:{
-      ...headDiffDetail(snapshotWorkspace), branch:name, baseRef:selected.ref, commits:selected.commits,
-      commitKind:main ? "unpushed" as const : "pr" as const, commitCount:selected.count,
-      remoteBaseMissing:selected.remoteBaseMissing,
-      unpushedRef:unpushed.ref, unpushedCount:unpushed.count,
-    },
-  };
+  const attempts = checkoutHint ? [checkoutHint, null] : [null];
+  for (const hint of attempts) {
+    const args = { environmentId, signal };
+    const [initial, diff] = await Promise.allSettled([
+      hint ? null : sdk.status(args),
+      sdk.diffFiles({ ...args, target:"uncommitted" }),
+    ]);
+    if (signal.aborted) return null;
+    if (initial.status !== "fulfilled" || diff.status !== "fulfilled") {
+      if (hint) continue;
+      return null;
+    }
+    const status = initial.value;
+    // undefined confirms absence; null leaves a previous coherent snapshot intact.
+    if (status && nonGit(status)) return undefined;
+    const workspace = status?.outcome === "available" ? status.workspace : undefined;
+    const identity = hint ?? workspace;
+    const name = identity?.branch.currentBranch ? branchName(identity.branch.currentBranch) : null;
+    if (!identity || diff.value.outcome !== "available" || (hint && !name)) {
+      if (hint) continue;
+      return null;
+    }
+
+    const [prResult] = await prQuery;
+    if (signal.aborted) return null;
+    const main = name === "main" || name === "master";
+    const pr = prResult.status === "fulfilled" && prResult.value.outcome === "available" ? prResult.value.pullRequest : null;
+    const activePr = pr && (pr.state === "open" || pr.state === "draft") && name === pr.headRefName;
+    const base = branchName(activePr ? pr.baseRefName : baseBranch || identity.branch.defaultBranch);
+    const prRef = `refs/remotes/origin/${main ? name : base}`;
+    const pushRef = name ? `refs/remotes/origin/${name}` : null;
+    const refs = name ? [...new Set([prRef, pushRef!])] : [];
+    const results = await Promise.allSettled(refs.map(mergeBaseBranch => sdk.status({ ...args, mergeBaseBranch })));
+    if (signal.aborted) return null;
+    if (!hint && results.some(result => result.status === "fulfilled" && nonGit(result.value))) return undefined;
+    // A keyed response only identifies the checkout. Explicit comparisons must still agree on it.
+    if (results.some(result => result.status !== "fulfilled"
+      || result.value.outcome !== "available" || !result.value.workspace
+      || result.value.workspace.branch.currentBranch !== identity.branch.currentBranch
+      || (!!identity.checkout?.headSha && result.value.workspace.checkout?.headSha !== identity.checkout.headSha)
+      || (hint && (result.value.workspace.checkout?.kind === "detached"
+        || result.value.workspace.branch.defaultBranch !== hint.branch.defaultBranch)))) {
+      if (hint) continue;
+      return null;
+    }
+    const first = results[0];
+    const freshWorkspace = workspace ?? (first?.status === "fulfilled" ? first.value.workspace : undefined);
+    if (!freshWorkspace) continue;
+    const statusFiles = new Map(freshWorkspace.workingTree.files.map(file => [file.path, file]));
+    const snapshotWorkspace:Workspace = {
+      ...freshWorkspace,
+      workingTree:{
+        ...freshWorkspace.workingTree,
+        insertions:diff.value.files.reduce((total, file) => total + file.additions, 0),
+        deletions:diff.value.files.reduce((total, file) => total + file.deletions, 0),
+        files:diff.value.files.map(file => ({
+          path:file.path,
+          status:statusFiles.get(file.path)?.status ?? "?",
+          insertions:file.additions,
+          deletions:file.deletions,
+        })),
+        truncated:diff.value.truncated,
+      },
+    };
+    // Select the comparison for this ref while keeping a missing remote ref unknown.
+    const compare = (ref:string | null):Comparison => {
+      if (!ref) return { ref:null, count:null, commits:[], remoteBaseMissing:false };
+      const result = results[refs.indexOf(ref)];
+      return comparison(result?.status === "fulfilled" ? result.value : undefined, ref, snapshotWorkspace);
+    };
+    const candidates = compare(name ? prRef : null);
+    const unpushed = compare(pushRef);
+    const selected = main ? unpushed : candidates;
+    return {
+      ...headDiffSummary(snapshotWorkspace),
+      presentation:diffPresentation(snapshotWorkspace, { main, count:selected.count }),
+      detail:{
+        ...headDiffDetail(snapshotWorkspace), branch:name, baseRef:selected.ref, commits:selected.commits,
+        commitKind:main ? "unpushed" as const : "pr" as const, commitCount:selected.count,
+        remoteBaseMissing:selected.remoteBaseMissing,
+        unpushedRef:unpushed.ref, unpushedCount:unpushed.count,
+      },
+    };
+  }
+  return null;
 }

@@ -176,6 +176,54 @@ test("a new commit during comparison is retried as one coherent snapshot", async
   assert.equal(await readWorkspaceDiff(sdk,'env_test',undefined,new AbortController().signal),null);
 });
 
+test("a matching cached checkout saves the initial status and keeps the Diff scope", async () => {
+  const baseline = reader();
+  const cached = reader();
+  const signal = new AbortController().signal;
+  const expected = await readWorkspaceDiff(baseline.sdk,"env_test",undefined,signal);
+  const actual = await readWorkspaceDiff(cached.sdk,"env_test",undefined,signal,{
+    branch:{currentBranch:"feature/chat",defaultBranch:"main"},
+    checkout:{kind:"branch",headSha:"head-sha"},
+  });
+  assert.deepEqual(actual,expected);
+  assert.deepEqual(cached.calls,["refs/remotes/origin/main","refs/remotes/origin/feature/chat"]);
+});
+
+test("a stale cached identity rereads current status and files before displaying the Diff", async () => {
+  for (const mismatch of ["branch","HEAD","detached"]) {
+    const f = reader();
+    let fileReads = 0;
+    let prReads = 0;
+    const sdk = {
+      ...f.sdk,
+      async status(args:{mergeBaseBranch?:string}) {
+        const result = await f.sdk.status(args);
+        if (fileReads === 1 && args.mergeBaseBranch?.endsWith("feature/chat")) {
+          if (mismatch === "branch") result.workspace.branch.currentBranch = "feature/other";
+          if (mismatch === "HEAD") result.workspace.checkout.headSha = "new-head";
+          if (mismatch === "detached") {
+            return {...result,workspace:{...result.workspace,checkout:{...result.workspace.checkout,kind:"detached"}}};
+          }
+        }
+        return result;
+      },
+      async diffFiles() {
+        const path = ++fileReads === 1 ? "obsolete.ts" : "current.ts";
+        return {outcome:"available" as const,truncated:false,files:[{path,additions:2,deletions:0}]};
+      },
+      async pullRequest() { prReads++; return {outcome:"absent"}; },
+    };
+    const result = await readWorkspaceDiff(sdk,"env_test",undefined,new AbortController().signal,{
+      branch:{currentBranch:"feature/chat",defaultBranch:"main"},
+      checkout:{kind:"branch",headSha:"head-sha"},
+    });
+    assert.deepEqual(result?.detail.files,[{path:"current.ts",status:"?",insertions:2,deletions:0}],mismatch);
+    assert.equal(fileReads,2,mismatch);
+    assert.equal(prReads,1,mismatch);
+    assert.equal(f.calls.filter(ref=>ref==="HEAD").length,1,mismatch);
+  }
+});
+
 test("confirmed non-Git status finishes without waiting for an unrelated PR lookup", async () => {
   let settled = false;
   const sdk = {
