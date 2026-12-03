@@ -84,6 +84,45 @@ test('the initial refresh consults the resolved environment and leaves later rea
   active.stop();
 });
 
+test('periodic refreshes reuse the verified checkout while still reading current files', async t => {
+  let headSha = 'first';
+  const bases: (string | undefined)[] = [];
+  const view = fixture(undefined, 'env_feature');
+  view.setStatus(async ({mergeBaseBranch}) => {
+    bases.push(mergeBaseBranch);
+    return {
+      outcome:'available', workspace:{
+        branch:{currentBranch:'feature/chat',defaultBranch:'main'},
+        checkout:{kind:'branch',headSha}, workingTree:{insertions:0,deletions:0,files:[]},
+        mergeBase:{insertions:0,deletions:0,files:[],commits:[],baseRef:'base',aheadCount:3,mergeBaseBranch:mergeBaseBranch ?? 'main'},
+      },
+    };
+  });
+  try {
+    await initialResult(t);
+    bases.length = 0;
+    view.setFileLines(7);
+    await view.refresh();
+    assert.deepEqual(bases, ['refs/remotes/origin/main','refs/remotes/origin/feature/chat']);
+    assert.equal(view.output.at(-1)?.detail.files[0]?.path, 'draft.ts');
+
+    bases.length = 0;
+    headSha = 'second';
+    await view.refresh();
+    assert.deepEqual(bases, [
+      'refs/remotes/origin/main','refs/remotes/origin/feature/chat',
+      undefined,'refs/remotes/origin/main','refs/remotes/origin/feature/chat',
+    ]);
+    assert.equal(view.output.length, 3, 'publish only the validated fallback after HEAD moves');
+
+    bases.length = 0;
+    await view.refresh(true);
+    assert.deepEqual(bases, [undefined,'refs/remotes/origin/main','refs/remotes/origin/feature/chat']);
+  } finally {
+    view.stop();
+  }
+});
+
 test('a missing row for the resolved environment keeps the existing status and file reads', async t => {
   const observed:(string | null)[] = [];
   const empty = fixture(undefined,'env_feature',{

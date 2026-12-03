@@ -15,6 +15,7 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
   const controller = new AbortController();
   const { signal } = controller;
   let environmentId:string | null = null;
+  let verifiedCheckout:GitCheckoutHint | null = null;
   let mergeBaseBranch:string | undefined;
   let contextDirty = true;
   let revision = 0;
@@ -25,10 +26,10 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
   let prDirty = true;
   let prCache:{ environmentId:string; expiresAt:number; value:PullRequestResult } | null = null;
   const startedAt = Date.now();
-  // Reuse an available identity on the initial read while preserving normal refreshes.
+  // Poll with the last verified identity. Focus and environment changes reread it.
   const refresh = async (forcePr = false) => {
     if (signal.aborted) return;
-    if (forcePr) { prDirty = true; revision++; }
+    if (forcePr) { verifiedCheckout = null; prDirty = true; revision++; }
     if (fetching) { pending = true; return; }
     fetching = true;
     const useCachedCheckout = initial && !forcePr;
@@ -48,7 +49,7 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
       published = true; publish(summary);
     };
     try {
-      let hint:GitCheckoutHint | null = null;
+      let hint = verifiedCheckout;
       if (contextDirty) {
         const thread = await sdk.threads.get({ threadId, signal });
         if (stale()) return;
@@ -64,11 +65,12 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
           contextDirty = false;
           hint = checkoutCache?.get(id) ?? null;
         } finally {
-          // Periodic and focus refreshes read current Git state directly.
+          // The keyed observer is needed only for the initial lookup.
           if (!signal.aborted) checkoutCache?.observeEnvironment(null);
         }
       }
       if (!environmentId) return;
+      let nextCheckout:GitCheckoutHint | null = null;
       const result = await readWorkspaceDiff({
         status:args => readGitWorkspaceStatus(sdk,args),
         diffFiles:args => readGitFiles(sdk,args),
@@ -88,20 +90,25 @@ export function startWorkspaceDiffRefresh(sdk:Sdk, threadId:string, publish:(sum
             throw error;
           }
         },
-      }, environmentId, mergeBaseBranch, signal, hint);
+      }, environmentId, mergeBaseBranch, signal, hint, checkout => { nextCheckout = checkout; });
       if (!stale()) {
+        verifiedCheckout = nextCheckout;
         if (result) await update(result);
         else if (result === undefined || !published) await update(null);
       }
     } catch {
       // Keep the last summary during a temporary disconnect.
-      if (!stale() && !published) await update(null);
+      if (!stale()) {
+        verifiedCheckout = null;
+        if (!published) await update(null);
+      }
     } finally {
       fetching = false;
       if (pending && !signal.aborted) { pending = false; void refresh(); }
     }
   };
   const invalidate = () => {
+    verifiedCheckout = null;
     revision++;
     contextDirty = true;
     prDirty = true;
