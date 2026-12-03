@@ -371,7 +371,9 @@ ${DETAIL}[aria-label="Goal"]:not([${MARK}-kind]) > h3[${MARK}-close-heading] { g
 [${MARK}-diff-files], [${MARK}-diff-commits] { display:flex; flex-direction:column; row-gap:0; }
 [${MARK}-diff-file], [${MARK}-diff-commit] { display:flex; align-items:center; gap:var(--bb-chat-ui-card-gap); min-width:0; ${cardStyle.rowBox} ${cardStyle.rowGutter} }
 [${MARK}-diff-file]:hover, [${MARK}-diff-commit]:hover { ${cardStyle.rowHover} }
-[${MARK}-diff-file][hidden], [${MARK}-diff-commit][hidden] { display:none !important; }
+/* Expanded Diff rows have one line of content. Keep them searchable while the
+   browser skips layout and paint outside the scrollport. */
+[${MARK}-diff-file], [${MARK}-diff-commit] { content-visibility:auto; contain-intrinsic-block-size:auto var(--bb-chat-ui-card-meta-line); }
 [${MARK}-diff-toggle] { display:flex; align-items:center; gap:6px; margin:0; color:var(--subtle-foreground); font-family:inherit; cursor:pointer; text-align:left; ${cardStyle.rowBox} ${cardStyle.rowGutter} }
 [${MARK}-diff] [${MARK}-diff-toggle]:is(:hover, :focus-visible) { ${cardStyle.rowHover} }
 [${MARK}-diff-toggle]:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
@@ -1207,7 +1209,14 @@ export function injectComposerInfo(document: Document): () => void {
         const css = view!.getComputedStyle(node);
         return /auto|scroll|overlay/.test(css.overflowY || css.overflow) && node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1;
       };
-      const scroller = root && (scrollable(root) ? root : Array.from(root.querySelectorAll<HTMLElement>("*")).filter(scrollable).sort((a, b) => b.clientHeight - a.clientHeight)[0]) || null;
+      const findScroller = (card: HTMLElement | null) => {
+        if (!card || scrollable(card)) return card;
+        // The Diff card owns its scroll container; native cards can nest one.
+        if (card.hasAttribute(`${MARK}-diff`)) return null;
+        return Array.from(card.querySelectorAll<HTMLElement>("*"))
+          .filter(scrollable).sort((a, b) => b.clientHeight - a.clientHeight)[0] ?? null;
+      };
+      const scroller = findScroller(root);
       if (edgeRoot !== root || edgeScroller !== scroller) {
         edgeResize?.disconnect();
         edgeRoot = root;
@@ -1511,17 +1520,27 @@ export function injectComposerInfo(document: Document): () => void {
     const renderDiff = (container: HTMLElement, item: InfoItem) => {
       const expanded = new Set(Array.from(container.querySelectorAll(`[${MARK}-diff-toggle][aria-expanded="true"]`))
         .map(button => button.getAttribute(`${MARK}-diff-toggle`)));
-      const summary = document.createElement("p"); summary.textContent = describeDiff(item);
-      container.replaceChildren(summary);
-      const detail = readDiff()?.detail;
-      if (!detail || !Array.isArray(detail.files) || !Array.isArray(detail.commits)) return;
+      const snapshot = readDiff();
+      const detail = snapshot?.detail;
+      if (!detail || !Array.isArray(detail.files) || !Array.isArray(detail.commits)) {
+        const summary = document.createElement("p");
+        summary.textContent = describeDiff(item);
+        container.replaceChildren(summary);
+        return;
+      }
       container.replaceChildren();
       const overview = document.createElement("div");
       overview.setAttribute(`${MARK}-diff-overview`, "");
       container.append(overview);
-      const foldRows = (list: HTMLElement, kind: "files" | "commits") => {
-        const rows = Array.from(list.querySelectorAll<HTMLElement>(`[${MARK}-diff-${kind === "files" ? "file" : "commit"}]`));
-        if (rows.length <= 5) return;
+      const foldRows = <Row>(list: HTMLElement, kind: "files" | "commits", entries: readonly Row[], createRow: (entry: Row) => HTMLElement) => {
+        const preview = 5;
+        for (const entry of entries.slice(0, preview)) list.append(createRow(entry));
+        container.append(list);
+        if (entries.length <= preview) return;
+        // Build the tail on demand and keep it off-document while collapsed.
+        const tail = document.createDocumentFragment();
+        let tailCreated = false;
+        const previewLength = list.childElementCount;
         list.id = `bb-composer-info-diff-${kind}-${++serial}`;
         const toggle = document.createElement("button"); toggle.type = "button";
         toggle.setAttribute(`${MARK}-diff-toggle`, kind);
@@ -1532,10 +1551,18 @@ export function injectComposerInfo(document: Document): () => void {
         const path = document.createElementNS(chevron.namespaceURI, "path"); path.setAttribute("d", "m6 9 6 6 6-6"); chevron.append(path);
         const text = document.createElement("span"); toggle.append(chevron, text);
         const setExpanded = (open: boolean) => {
-          rows.forEach((row, index) => { row.hidden = !open && index >= 5; });
+          if (open) {
+            if (!tailCreated) {
+              for (const entry of entries.slice(preview)) tail.append(createRow(entry));
+              tailCreated = true;
+            }
+            list.append(tail);
+          } else if (tailCreated) {
+            while (list.children[previewLength]) tail.append(list.children[previewLength]);
+          }
           list.toggleAttribute(`${MARK}-diff-collapsed`, !open);
           toggle.setAttribute("aria-expanded", String(open));
-          text.textContent = open ? "접기" : `${rows.length - 5}개 더 보기`;
+          text.textContent = open ? "접기" : `${entries.length - preview}개 더 보기`;
           toggle.setAttribute("aria-label", `${kind === "files" ? "변경 파일" : "커밋"} · ${text.textContent}`);
         };
         setExpanded(expanded.has(kind));
@@ -1551,7 +1578,6 @@ export function injectComposerInfo(document: Document): () => void {
       const name = document.createElement("code"); name.textContent = detail.branch ?? "detached HEAD";
       if (icon) branch.append(icon);
       branch.append(name); overview.append(branch);
-      const snapshot = readDiff();
       const basis = document.createElement("p");
       basis.setAttribute(`${MARK}-diff-meta`, "head");
       basis.title = detail.basis;
@@ -1564,7 +1590,7 @@ export function injectComposerInfo(document: Document): () => void {
       const files = document.createElement("div"); files.setAttribute(`${MARK}-diff-files`, "");
       const filesHeading = document.createElement("h4"); filesHeading.textContent = `변경 파일 · ${detail.files.length}`; files.append(filesHeading);
       if (!detail.files.length) { const empty = document.createElement("p"); empty.textContent = "-"; files.append(empty); }
-      for (const file of detail.files) {
+      foldRows(files, "files", detail.files, file => {
         const row = document.createElement("div"); row.setAttribute(`${MARK}-diff-file`, "");
         const path = document.createElement("code"); path.textContent = file.path; path.title = file.path;
         const status = fileStatusIcon(document, file.status);
@@ -1575,10 +1601,9 @@ export function injectComposerInfo(document: Document): () => void {
           const removed = document.createElement("span"); removed.className = "text-diff-removed"; removed.textContent = file.deletions === null ? "—" : `−${file.deletions}`;
           stats.append(added, " ", removed);
         }
-        row.append(status, path, stats); files.append(row);
-      }
-      container.append(files);
-      foldRows(files, "files");
+        row.append(status, path, stats);
+        return row;
+      });
       container.append(document.createElement("hr"));
       const heading = document.createElement("h4"); heading.textContent = "커밋"; container.append(heading);
       if (detail.commitKind || detail.commits.length) {
@@ -1606,17 +1631,17 @@ export function injectComposerInfo(document: Document): () => void {
       }
       const commits = document.createElement("div"); commits.setAttribute(`${MARK}-diff-commits`, "");
       if (!detail.commits.length) { const empty = document.createElement("p"); empty.textContent = "-"; commits.append(empty); }
-      for (const commit of [...detail.commits].sort((a,b) => (b.authoredAt ?? 0) - (a.authoredAt ?? 0))) {
+      const sortedCommits = [...detail.commits].sort((a, b) => (b.authoredAt ?? 0) - (a.authoredAt ?? 0));
+      foldRows(commits, "commits", sortedCommits, commit => {
         const row = document.createElement("div"); row.setAttribute(`${MARK}-diff-commit`, "");
         const graph = document.createElement("span"); graph.setAttribute(`${MARK}-diff-graph`, ""); graph.setAttribute("aria-hidden", "true");
         const dot = document.createElementNS("http://www.w3.org/2000/svg", "svg"); dot.setAttribute("viewBox", "0 0 24 24");
         const circle = document.createElementNS(dot.namespaceURI, "circle");
         circle.setAttribute("cx", "12"); circle.setAttribute("cy", "12"); circle.setAttribute("r", "7"); dot.append(circle); graph.append(dot);
         const text = document.createElement("code"); text.textContent = `${commit.shortSha} · ${commit.subject}`; text.title = `${commit.sha} · ${commit.subject}`;
-        row.append(graph, text); commits.append(row);
-      }
-      container.append(commits);
-      foldRows(commits, "commits");
+        row.append(graph, text);
+        return row;
+      });
       if (detail.commitKind === "pr" && detail.unpushedCount != null) {
         const push = document.createElement("p");
         push.setAttribute(cardSlot.meta, "");

@@ -972,6 +972,10 @@ test("Goal keeps its native removal action beside the title and close without re
   toggle.addEventListener('click',()=>{const expanded=toggle.getAttribute('aria-expanded')!=='true';toggle.setAttribute('aria-expanded',String(expanded));body.hidden=!expanded;});
   const stop=injectComposerInfo(f.document);
   const style=(node:Element)=>resolvedStyle(node);
+  const afterSync = async () => {
+    await Promise.resolve(); // Let the mutation observer request its frame first.
+    await new Promise<void>(resolve => f.dom.window.requestAnimationFrame(() => resolve()));
+  };
   try {
     f.click('[data-bb-chat-ui-info-trigger="goal"]');
     const title=goal.querySelector('h3[data-bb-chat-ui-info-close-heading]')!;
@@ -1005,11 +1009,11 @@ test("Goal keeps its native removal action beside the title and close without re
     assert.equal(removed,0,'closing the popup does not remove the Goal');
     assert.equal(clear.querySelector('[data-bb-chat-ui-info-goal-clear-label]'),null,'closing restores native removal chrome');
     f.click('[data-bb-chat-ui-info-trigger="goal"]');
-    clear.innerHTML='<svg data-native-clear />'; await f.tick();
+    clear.innerHTML='<svg data-native-clear />'; await afterSync();
     assert.equal(clear.textContent,'해제','native icon rerender restores the short action label');
-    clear.disabled=true; await f.tick();
+    clear.disabled=true; await afterSync();
     assert.equal(clear.textContent,'해제 중…');
-    clear.disabled=false; await f.tick();
+    clear.disabled=false; await afterSync();
     clear.click(); assert.equal(removed,1,'the original removal handler remains intact');
   } finally {stop();}
   assert.equal(goal.querySelector('[data-bb-chat-ui-info-goal-clear-label]'),null);
@@ -4862,6 +4866,7 @@ test("Diff popover puts changed files before the commit heading and connected ra
   assert.ok(popup.querySelector('[data-bb-chat-ui-info-diff-meta="head"]')!.compareDocumentPosition(separator) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.ok(separator.compareDocumentPosition(files) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.equal(files.querySelector('h4')?.textContent,'변경 파일 · 7');
+  f.click('[data-bb-chat-ui-info-diff-toggle="files"]');
   const commitHeading=[...popup.querySelectorAll('h4')].find(heading=>heading.textContent==='커밋');
   assert.ok(commitHeading,'commits have their own short heading separate from comparison metadata');
   const sectionSeparator = popup.querySelectorAll('hr')[1];
@@ -5003,8 +5008,8 @@ test("Diff lists show five rows and independently expand their remaining rows ac
     }
     assert.equal(toggle('files').textContent,'3개 더 보기');
     assert.equal(toggle('commits').textContent,'2개 더 보기');
-    const hidden = f.document.querySelector<HTMLElement>('[data-bb-chat-ui-info-diff-file][hidden]')!;
-    assert.equal(resolvedStyle(hidden).display,'none','hidden rows do not occupy the scroll view');
+    assert.equal(f.document.querySelectorAll('[data-bb-chat-ui-info-diff-file]').length,5,'collapsed files only mount the preview');
+    assert.equal(f.document.querySelectorAll('[data-bb-chat-ui-info-diff-commit]').length,5,'collapsed commits only mount the preview');
     toggle('files').click();
     assert.equal(visible('file').length,8);
     assert.equal(visible('commit').length,5,'opening files does not open commits');
@@ -5021,7 +5026,13 @@ test("Diff lists show five rows and independently expand their remaining rows ac
     assert.equal(visible('commit').length,8);
     toggle('files').click();
     assert.equal(visible('file').length,5);
+    assert.equal(f.document.querySelectorAll('[data-bb-chat-ui-info-diff-file]').length,5,'closing files detaches the tail');
     assert.equal(visible('commit').length,8,'closing files leaves commits open');
+    snapshot.detail.files[8].path = 'updated-while-collapsed.ts';
+    publish(); await f.tick();
+    assert.equal(visible('file').length,5,'refresh keeps the collapsed preview');
+    toggle('files').click();
+    assert.equal(visible('file').at(-1)?.querySelector('code')?.textContent,'updated-while-collapsed.ts');
     f.click('[data-bb-chat-ui-info-trigger="diff"]');
     f.click('[data-bb-chat-ui-info-trigger="diff"]');
     assert.equal(visible('file').length,5,'reopening resets the preview');
