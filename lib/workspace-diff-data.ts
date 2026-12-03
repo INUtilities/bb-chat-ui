@@ -1,4 +1,4 @@
-import type { GitCheckoutHint } from "./git-rpc.ts";
+import { readCachedGitCheckout, type GitCheckoutHint } from "./git-rpc.ts";
 import { headDiffDetail, headDiffSummary, type DetailedWorkspace, type DiffCommit } from "./workspace-diff-pill.ts";
 
 interface Workspace extends DetailedWorkspace {
@@ -60,7 +60,7 @@ function comparison(result:{ workspace?:Workspace } | undefined, ref:string, wor
 }
 
 // Read a coherent HEAD-relative file snapshot and its remote commit comparisons.
-export async function readWorkspaceDiff(sdk:Reader, environmentId:string, baseBranch:string | undefined, signal:AbortSignal, checkoutHint:GitCheckoutHint | null = null) {
+export async function readWorkspaceDiff(sdk:Reader, environmentId:string, baseBranch:string | undefined, signal:AbortSignal, checkoutHint:GitCheckoutHint | null = null, onCheckout?:(checkout:GitCheckoutHint | null) => void) {
   const prQuery = Promise.allSettled([sdk.pullRequest({ environmentId, signal })]);
   const attempts = checkoutHint ? [checkoutHint, null] : [null];
   for (const hint of attempts) {
@@ -135,6 +135,7 @@ export async function readWorkspaceDiff(sdk:Reader, environmentId:string, baseBr
     const candidates = compare(name ? prRef : null);
     const unpushed = compare(pushRef);
     const selected = main ? unpushed : candidates;
+    onCheckout?.(readCachedGitCheckout({ outcome:"available", workspace:freshWorkspace }));
     return {
       ...headDiffSummary(snapshotWorkspace),
       presentation:diffPresentation(snapshotWorkspace, { main, count:selected.count }),
